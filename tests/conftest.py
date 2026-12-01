@@ -39,6 +39,7 @@ _SLOW_FILES = [
     "test_outside_emission.py",
     "test_tripwire.py",
     "test_flat_sensor_deposit.py",
+    "test_next_s2_direct.py",
     # e2e simulation smoke tests (build detectors + run sims; ~90s total)
     "test_e2e_calibration.py",
     "test_e2e_track_and_data.py",

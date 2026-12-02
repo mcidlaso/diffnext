@@ -18,6 +18,7 @@ import jax.numpy as jnp
 
 from collections import namedtuple
 from lucid.next.event import NextEventSimulator, default_params
+from lucid.next.s2_direct import HybridS2
 from lucid.gradient_analysis import SweepParam, sweep_1d, plot_sweep_1d, find_zero_crossing
 
 
@@ -46,7 +47,12 @@ def main():
     ap.add_argument('--free', choices=list(FREE), default='xy',
                     help='components the fit may move; the S2 light carries no depth, so z wants --free xy')
     ap.add_argument('--seed', type=int, default=0, help='simulator seed (ray lattice and electron draws)')
-    ap.add_argument('--pos-grad-threshold', type=int, default=None,
+    ap.add_argument('--data-seed', type=int, default=1,
+                    help='seed of the pseudo-data simulation, independent of the model (same seed = chi2 0 at the truth)')
+    ap.add_argument('--model', choices=['hybrid', 'lucid'], default='hybrid',
+                    help='hybrid: analytic direct light + ray-traced reflected light held fixed (smooth, exact gradient; '
+                         'lucid/next/s2_direct.py); lucid: the full ray trace, NextEventSimulator.s2')
+    ap.add_argument('--pos-grad-threshold', type=int, default=0,
                     help='LUCiD: steps whose landing positions keep their gradient (None = all K)')
     ap.add_argument('--n-grad-iters', type=int, default=None,
                     help='LUCiD: steps whose directions keep their gradient (None = all K)')
@@ -83,6 +89,12 @@ def main():
         f"{args.n_rays} rays, E={args.energy_MeV*1e3:.1f} keV, gain {args.gain}, free {args.free}, "
         f"drift v = {p.drift.velocity_cm_us*10:.3f} mm/us")
     sel = jnp.asarray(sipm)
+    ev_data = NextEventSimulator(n_rays=args.n_rays, batch=args.batch, K=args.K, seed=args.data_seed)
+    if args.model == 'hybrid':
+        # Reflected light ray-traced once at the sweep centre (the truth here) and held fixed: it is ~5% of
+        # the light on the bright pads and varies slowly. In a fit, refresh it at the current estimate.
+        model = HybridS2(ev, NextEventSimulator(n_rays=args.n_rays, batch=args.batch, K=1, seed=args.seed), sipm)
+        refl = model.reflected({c['name']: c for c in CASES}[CASE_SWEEP]['true'], args.energy_MeV, p)
     TANG = np.eye(3)[:, axes].T #np.eye(3) creates a 3x3 identity matrix
 
     """
@@ -91,10 +103,12 @@ def main():
     Tang = jnp.asarray(TANG)
 
     def xc_x(pos):
-        q = np.asarray(ev.s2(pos, args.energy_MeV, p)[0], np.float64)[sq]
+        q = light(pos) / args.gain                 # the model's light on the SiPMs
         return float(np.sum([(q[i] * xy[:, 0][i]) for i in range(len(q))])), q
     
     def light_b(pos):
+        if args.model == 'hybrid':
+            return args.gain * model(pos, args.energy_MeV, p, refl)
         return args.gain * jnp.asarray(ev.s2(pos, args.energy_MeV, p)[0])[sel] #flat gain x n_photons 
     
     light_b_jit = jax.jit(light_b)
@@ -151,7 +165,7 @@ def main():
     cw = {c['name']: c for c in CASES}[CASE_SWEEP]
     REC = []
 
-    obs_w = args.gain * np.asarray(ev.s2(cw['true'], args.energy_MeV, p)[0], np.float64)[sipm]
+    obs_w = args.gain * np.asarray(ev_data.s2(cw['true'], args.energy_MeV, p)[0], np.float64)[sipm]
     base = DepositParams(position=jnp.asarray(np.asarray(cw['true'], np.float64), jnp.float32))
 
     SWEEPS = [SweepParam(n, 'position', half_width=HALF, index=i, num_points=NPTS, unit='m')
@@ -162,6 +176,13 @@ def main():
         REC.clear()
         r = next(iter(sweep_1d(make_loss_and_grad(obs_w), base, [sp]).items()))[1]
         k = r.param.name.lower()
+        # central difference at each sweep point, same seed, h = 1 mm (sweep_1d's own differences
+        # neighbouring grid points, 12 mm apart, wider than the chi2 bowl in x and y)
+        o = jnp.asarray(obs_w, jnp.float32)
+        def c2(v):
+            q = np.array(cw['true']); q[r.param.index] = v
+            return float(chi2_b(jnp.asarray(q, jnp.float32), o))
+        r.numerical_grads = np.array([(c2(v + 1e-3) - c2(v - 1e-3)) / 2e-3 for v in r.values])
         res_1d[r.param.name] = r
         rec = np.asarray([(a, b) for a, b, _ in REC])
         Q   = np.stack([qq for *_, qq in REC])                                  

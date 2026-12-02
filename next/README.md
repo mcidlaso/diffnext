@@ -191,6 +191,16 @@ bounces grow without bound (keep `pos_grad_threshold` small), the cap rim has no
 surrogate, and position-type gradients on the 1.3 mm SiPMs are dominated by Monte-Carlo noise
 per draw.
 
+For the deposit position from the S2 light on the SiPMs, `lucid/next/s2_direct.py` avoids the
+last point: the direct light comes from the exact solid angle of each pad (smooth, exact
+gradient), and only the reflected light (full simulation minus K = 1, same seed; ~5% of the
+light on the bright pads) is ray-traced, at a reference position, and held fixed. In the case-B
+scan of `next/fit_point_source_s2_gradients.py` (`--model hybrid`, the default) the chi2 is
+smooth and autodiff equals the finite differences on x, y and z; with the full ray trace
+(`--model lucid`) it ran about 1.35x steep in x and y. Use pseudo-data from another seed
+(`--data-seed`): with the model's own seed the chi2 is 0 at the truth by construction, with a
+cusp there that finite differences turn into a step.
+
 ## Redoing the studies
 
 Every study here runs on one GPU; the times given are for an RTX 2080 Ti. On S3DF, hold a GPU
